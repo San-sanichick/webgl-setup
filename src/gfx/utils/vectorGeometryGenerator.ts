@@ -36,8 +36,14 @@ class Segment
     public cx2?: number;
     public cy2?: number;
 
-    public flip = false;
-    public reversed = false;
+    public sourceQuadratic = false;
+
+    // Raw Loop-Blinn determinant coefficients. These are propagated through
+    // subdivision algebraically instead of recomputing them from the
+    // subdivided control points, which loses precision for tiny segments.
+    public rawD1?: number;
+    public rawD2?: number;
+    public rawD3?: number;
 
 
     constructor(
@@ -69,7 +75,10 @@ class Segment
 
     public isLine(): boolean
     {
-        return !this.cx1 && !this.cy1 && !this.cx2 && !this.cy2;
+        return this.cx1 === undefined
+            && this.cy1 === undefined
+            && this.cx2 === undefined
+            && this.cy2 === undefined;
     }
 
     public isCubic(): boolean
@@ -353,6 +362,7 @@ export class VectorDataGenerator
             cy,
         );
 
+        seg.sourceQuadratic = true;
         seg.quadraticToCubic();
 
         this.getLastVector().push(seg);
@@ -374,6 +384,7 @@ export class VectorDataGenerator
             this.lastPoint[1] + cdy,
         );
 
+        seg.sourceQuadratic = true;
         seg.quadraticToCubic();
 
         this.getLastVector().push(seg);
@@ -390,10 +401,15 @@ export class VectorDataGenerator
         let cx = this.lastPoint[0];
         let cy = this.lastPoint[1];
 
-        if (prev && prev.isQuadratic())
+        if (prev && prev.sourceQuadratic)
         {
-            cx = 2 * this.lastPoint[0] - prev.cx1!;
-            cy = 2 * this.lastPoint[1] - prev.cy1!;
+            // Recover the original quadratic control point from the cubic
+            // control point created by quadraticToCubic().
+            const prevCx = 1.5 * prev.cx1! - 0.5 * prev.x1;
+            const prevCy = 1.5 * prev.cy1! - 0.5 * prev.y1;
+
+            cx = 2 * this.lastPoint[0] - prevCx;
+            cy = 2 * this.lastPoint[1] - prevCy;
         }
 
         const seg = new Segment(
@@ -405,6 +421,7 @@ export class VectorDataGenerator
             cy,
         );
 
+        seg.sourceQuadratic = true;
         seg.quadraticToCubic();
 
         this.getLastVector().push(seg);
@@ -421,10 +438,15 @@ export class VectorDataGenerator
         let cx = this.lastPoint[0];
         let cy = this.lastPoint[1];
 
-        if (prev && prev.isQuadratic())
+        if (prev && prev.sourceQuadratic)
         {
-            cx = 2 * this.lastPoint[0] - prev.cx1!;
-            cy = 2 * this.lastPoint[1] - prev.cy1!;
+            // Recover the original quadratic control point from the cubic
+            // control point created by quadraticToCubic().
+            const prevCx = 1.5 * prev.cx1! - 0.5 * prev.x1;
+            const prevCy = 1.5 * prev.cy1! - 0.5 * prev.y1;
+
+            cx = 2 * this.lastPoint[0] - prevCx;
+            cy = 2 * this.lastPoint[1] - prevCy;
         }
 
         const seg = new Segment(
@@ -436,6 +458,7 @@ export class VectorDataGenerator
             cy,
         );
 
+        seg.sourceQuadratic = true;
         seg.quadraticToCubic();
 
         this.getLastVector().push(seg);
@@ -565,7 +588,16 @@ export class VectorDataGenerator
 
     public close(): this
     {
-        const firstSegment = this.getLastVector()[0];
+        const vector = this.getLastVector();
+        const firstSegment = vector[0];
+
+        if (!firstSegment)
+        {
+            // Closing an empty subpath is a no-op; the current point is
+            // already the subpath's start point.
+            return this;
+        }
+
         const seg = new Segment(
             this.lastPoint[0],
             this.lastPoint[1],
@@ -573,7 +605,7 @@ export class VectorDataGenerator
             firstSegment.y1,
         );
 
-        this.getLastVector().push(seg);
+        vector.push(seg);
 
         this.segments.push([]);
         this.lastPoint[0] = firstSegment.x1;
@@ -589,7 +621,6 @@ export class VectorDataGenerator
         if (Math.abs(d1) >= EPSILON)
         {
             const discr = (3 * d2 * d2 - 4 * d1 * d3);
-            console.log(discr);
 
             if (Math.abs(discr) <= EPSILON)
                 return CubicType.CUSP1;
@@ -647,12 +678,6 @@ export class VectorDataGenerator
     }
 
 
-    private static computeHessian(t: number, s: number, d1: number, d2: number, d3: number): number
-    {
-        return 36 * ((d3 * d1 - d2 * d2) * s * s + d1 * d2 * s * t - d1 * d1 * t * t);
-    }
-
-
     private subdivideSegment(
         segment: Segment,
         segmentIndex: number,
@@ -664,52 +689,49 @@ export class VectorDataGenerator
         ratio2: number,
     ): boolean
     {
-        if (boundsCheck(ratio1, 0, 1))
+        const split = (t: number): boolean =>
         {
             const segments = VectorDataGenerator.subdivideCurve(
-                ratio1,
+                t,
                 segment.x1, segment.y1,
                 segment.cx1!, segment.cy1!,
                 segment.cx2!, segment.cy2!,
                 segment.x2, segment.y2,
             );
 
-            segments[1].flip = true;
+            const d1 = segment.rawD1!;
+            const d2 = segment.rawD2!;
+            const d3 = segment.rawD3!;
+
+            const leftH = t;
+            const rightH = 1 - t;
+
+            // The cubic's parameter transforms as s = t * u for the left
+            // child and s = t + (1 - t) * u for the right child. Transform
+            // the determinant coefficients algebraically to avoid the
+            // catastrophic cancellation of recomputing them from the very
+            // close subdivided control points.
+            segments[0].rawD1 = leftH ** 5 * d1;
+            segments[0].rawD2 = leftH ** 4 * d2;
+            segments[0].rawD3 = leftH ** 3 * d3;
+
+            segments[1].rawD1 = rightH ** 5 * d1;
+            segments[1].rawD2 = rightH ** 4 * (d2 - 2 * t * d1);
+            segments[1].rawD3 = rightH ** 3 * (d3 - 3 * t * d2 + 3 * t * t * d1);
 
             vector.splice(segmentIndex + 1, 0, ...segments);
 
-            // const triangle = [
-            //     new Segment(segments[0].x1, segments[0].y1, segments[0].x2, segments[0].y2),
-            //     new Segment(segments[1].x1, segments[1].y1, segments[1].x2, segments[1].y2),
-            // ];
-            //
-            // this.segments.splice(vectorIndex + 1, 0, triangle);
-
             return true;
+        };
+
+        if (boundsCheck(ratio1, 0, 1))
+        {
+            return split(ratio1);
         }
 
         if (boundsCheck(ratio2, 0, 1))
         {
-            const segments = VectorDataGenerator.subdivideCurve(
-                ratio2,
-                segment.x1, segment.y1,
-                segment.cx1!, segment.cy1!,
-                segment.cx2!, segment.cy2!,
-                segment.x2, segment.y2,
-            );
-
-            segments[0].flip = true;
-
-            vector.splice(segmentIndex + 1, 0, ...segments);
-
-            // const triangle = [
-            //     new Segment(segments[0].x1, segments[0].y1, segments[0].x2, segments[0].y2),
-            //     new Segment(segments[1].x1, segments[1].y1, segments[1].x2, segments[1].y2),
-            // ];
-            //
-            // this.segments.splice(vectorIndex + 1, 0, triangle);
-
-            return true;
+            return split(ratio2);
         }
 
         return false;
@@ -728,70 +750,91 @@ export class VectorDataGenerator
             {
                 for (let j = 0; j < vector.length; j++)
                 {
-                    console.log("======");
                     const segment = vector[j];
                     if (segment.isLine()) continue;
                     if (!segment.isCubic()) continue;
 
-                    // --- get power basis
-                    const B = [
-                        segment.x1  , segment.y1  , 1,
-                        segment.cx1!, segment.cy1!, 1,
-                        segment.cx2!, segment.cy2!, 1,
-                        segment.x2  , segment.y2  , 1,
-                    ];
+                    // --- calculate determinants, if not already transformed
+                    let rawD1 = segment.rawD1;
+                    let rawD2 = segment.rawD2;
+                    let rawD3 = segment.rawD3;
 
-                    const out = multiply4x4By3x4(M3.elements, B);
-                    console.log(out);
+                    if (
+                        rawD1 === undefined ||
+                        rawD2 === undefined ||
+                        rawD3 === undefined
+                    )
+                    {
+                        // get power basis
+                        const B = [
+                            segment.x1  , segment.y1  , 1,
+                            segment.cx1!, segment.cy1!, 1,
+                            segment.cx2!, segment.cy2!, 1,
+                            segment.x2  , segment.y2  , 1,
+                        ];
 
-                    const x1 = out[0];
-                    const y1 = out[1];
-                    const w1 = out[2];
+                        const out = multiply4x4By3x4(M3.elements, B);
 
-                    const x2 = out[3];
-                    const y2 = out[4];
-                    const w2 = out[5];
+                        const x1 = out[0];
+                        const y1 = out[1];
+                        const w1 = out[2];
 
-                    const x3 = out[6];
-                    const y3 = out[7];
-                    const w3 = out[8];
+                        const x2 = out[3];
+                        const y2 = out[4];
+                        const w2 = out[5];
 
-                    const x4 = out[9];
-                    const y4 = out[10];
-                    const w4 = out[11];
-                    // ---
+                        const x3 = out[6];
+                        const y3 = out[7];
+                        const w3 = out[8];
 
-                    // --- calculate determinants
-                    let d1 = -determinant3x3(
-                        x4, y4, w4,
-                        x3, y3, w3,
-                        x1, y1, w1,
+                        const x4 = out[9];
+                        const y4 = out[10];
+                        const w4 = out[11];
+
+                        rawD1 = -determinant3x3(
+                            x4, y4, w4,
+                            x3, y3, w3,
+                            x1, y1, w1,
+                        );
+                        rawD2 = determinant3x3(
+                            x4, y4, w4,
+                            x2, y2, w2,
+                            x1, y1, w1,
+                        );
+                        rawD3 = -determinant3x3(
+                            x3, y3, w3,
+                            x2, y2, w2,
+                            x1, y1, w1,
+                        );
+
+                        segment.rawD1 = rawD1;
+                        segment.rawD2 = rawD2;
+                        segment.rawD3 = rawD3;
+                    }
+
+                    const l = Math.sqrt(
+                        rawD1 * rawD1 + rawD2 * rawD2 + rawD3 * rawD3
                     );
-                    let d2 = determinant3x3(
-                        x4, y4, w4,
-                        x2, y2, w2,
-                        x1, y1, w1,
-                    );
-                    let d3 = -determinant3x3(
-                        x3, y3, w3,
-                        x2, y2, w2,
-                        x1, y1, w1,
-                    );
 
-                    const l = Math.sqrt(d1 * d1 + d2 * d2 + d3 * d3);
-                    d1 /= l;
-                    d2 /= l;
-                    d3 /= l;
-                    console.log(d1, d2, d3);
+                    if (!Number.isFinite(l) || l === 0)
+                    {
+                        rows.push(
+                            [
+                                [segment.x1 - 2, segment.y1 - 2, 0, 0, 0],
+                                [segment.x2 - 2, segment.y2 - 2, 0, 0, 0],
+                            ]
+                        );
+
+                        continue;
+                    }
+
+                    let d1 = rawD1 / l;
+                    let d2 = rawD2 / l;
+                    let d3 = rawD3 / l;
                     // ---
 
                     // get curve type
-                    let cubicType = VectorDataGenerator.getCubicType(d1, d2, d3);
-
-                    console.log(CubicType[cubicType], segment.flip, segment.x1, segment.y1, segment.x2, segment.y2);
-
-                    let kSign = 1;
-                    let lSign = 1;
+                    const cubicType = VectorDataGenerator.getCubicType(d1, d2, d3);
 
                     // --- calculate F
                     switch(cubicType)
@@ -801,21 +844,24 @@ export class VectorDataGenerator
                         case CubicType.SERPENTINE:
                         {
                             const sqrt13 = 1 / Math.sqrt(3);
-                            const sqrt = Math.sqrt(3 * d2 * d2 - 4 * d1 * d3);
+                            // A cusp has a zero discriminant. Clamp the
+                            // radicand as floating point can leave it slightly
+                            // negative, which would otherwise produce NaN.
+                            const sqrt = cubicType === CubicType.CUSP1
+                                ? 0
+                                : Math.sqrt(Math.max(0, 3 * d2 * d2 - 4 * d1 * d3));
 
                             let tl = d2 + (sqrt13 * sqrt);
                             let sl = 2 * d1;
                             const l1 = Math.sqrt(tl * tl + sl * sl);
                             tl /= l1;
                             sl /= l1;
-                            console.log(tl, sl);
 
                             let tm = d2 - (sqrt13 * sqrt);
                             let sm = 2 * d1;
                             const l2 = Math.sqrt(tm * tm + sm * sm);
                             tm /= l2;
                             sm /= l2;
-                            console.log(tm, sm);
 
                             let ratio1 = tl / sl;
                             let ratio2 = tm / sm;
@@ -854,24 +900,12 @@ export class VectorDataGenerator
                             );
 
                             M = mult4x4Fast(F.elements, MI3.elements);
-                            console.log(M);
-
-                            // FIXME: This is where the fun begins
-                            // Every single source I've checked says that signs
-                            // for serpentines are flipped only when d1 < 0.
-                            // But this doesn't cover all cases for some damn reason
-                            if (Math.abs(d1) > EPSILON && d1 < 0)
-                            {
-                                kSign = -1;
-                                lSign = -1;
-                                segment.reversed = true;
-                            }
 
                             break;
                         }
                         case CubicType.LOOP:
                         {
-                            const sqrt = Math.sqrt(4 * d1 * d3 - 3 * d2 * d2);
+                            const sqrt = Math.sqrt(Math.max(0, 4 * d1 * d3 - 3 * d2 * d2));
 
                             let td = d2 + sqrt;
                             let sd = 2 * d1;
@@ -919,34 +953,6 @@ export class VectorDataGenerator
 
                             M = mult4x4Fast(F.elements, MI3.elements);
 
-                            // FIXME: I am not even remotely confident that this is correct.
-                            // 2005 article doesn't give a very clear answer on how to do this,
-                            // and GPU Gems just tells you to check d1 and k1 (M[3]).
-                            // None of those approaches worked for me
-                            let h1 = VectorDataGenerator.computeHessian(td, sd, d1, d2, d3);
-                            let h2 = VectorDataGenerator.computeHessian(te, se, d1, d2, d3);
-
-                            console.log(h1, h2);
-                            if (Math.abs(h1) <= EPSILON) h1 = 0;
-                            if (Math.abs(h2) <= EPSILON) h2 = 0;
-                            let h = h1;
-
-                            if (Math.abs(h2) > Math.abs(h1))
-                            {
-                                h = h2;
-                            }
-
-                            const alpha = d1 * h;
-
-                            // this does not function properly
-                            if (alpha > 0)
-                            {
-                                kSign = -1;
-                                lSign = -1;
-                                console.log("flip");
-                                segment.reversed = true;
-                            }
-
                             break;
                         }
                         case CubicType.CUSP2:
@@ -982,18 +988,6 @@ export class VectorDataGenerator
 
                             M = mult4x4Fast(F.elements, MI3.elements);
 
-                            // HACK: ??? This seems to work, no idea why
-                            if (segment.flip)
-                            {
-                                kSign = Math.sign(d2);
-                                lSign = Math.sign(d2);
-                            }
-                            else
-                            {
-                                kSign = -Math.sign(d2);
-                                lSign = -Math.sign(d2);
-                            }
-
                             break;
                         }
                         case CubicType.QUADRATIC:
@@ -1021,9 +1015,6 @@ export class VectorDataGenerator
                     // --- calculate MI3 * F and get k, l and m
                     if (cubicType === CubicType.QUADRATIC)
                     {
-                        //NOTE: This works for curves I tried, but maybe not for all of them
-                        // The 2005 article doesn't say ANYTHING about flipping the signs
-                        // for quadratics, but according to GPU Gems 3 it depends on d3
                         k1 = 0;
                         l1 = 0;
                         m1 = 0;
@@ -1044,8 +1035,8 @@ export class VectorDataGenerator
                     {
                         rows.push(
                             [
-                                [segment.x1 - 2, segment.y1 - 2, 0, 0, 0],
-                                [segment.x2 - 2, segment.y2 - 2, 0, 0, 0],
+                                [segment.x1, segment.y1, 0, 0, 0],
+                                [segment.x2, segment.y2, 0, 0, 0],
                             ]
                         );
 
@@ -1053,29 +1044,52 @@ export class VectorDataGenerator
                     }
                     else
                     {
-                        k1 = kSign * M[0];
-                        l1 = lSign * M[1];
+                        k1 = M[0];
+                        l1 = M[1];
                         m1 = M[2];
 
-                        k2 = kSign * M[4];
-                        l2 = lSign * M[5];
+                        k2 = M[4];
+                        l2 = M[5];
                         m2 = M[6];
 
-                        k3 = kSign * M[8];
-                        l3 = lSign * M[9];
+                        k3 = M[8];
+                        l3 = M[9];
                         m3 = M[10];
 
-                        k4 = kSign * M[12];
-                        l4 = lSign * M[13];
+                        k4 = M[12];
+                        l4 = M[13];
                         m4 = M[14];
+                    }
+
+                    // The implicit function is only defined up to an overall sign.
+                    // Flip (k, l) consistently for the whole segment so that the
+                    // region between the curve and its chord P0-P3 is kept
+                    // (f = k^3 - l*m <= 0) and the control-polygon cap is discarded.
+                    {
+                        const km = (k1 + k4) * 0.5;
+                        const lm = (l1 + l4) * 0.5;
+                        const mm = (m1 + m4) * 0.5;
+
+                        if (km * km * km - lm * mm > 0)
+                        {
+                            k1 = -k1;
+                            k2 = -k2;
+                            k3 = -k3;
+                            k4 = -k4;
+
+                            l1 = -l1;
+                            l2 = -l2;
+                            l3 = -l3;
+                            l4 = -l4;
+                        }
                     }
 
                     rows.push(
                         [
-                            [segment.x1 - 2,   segment.y1 - 2,   k1, l1, m1],
-                            [segment.cx1! - 2, segment.cy1! - 2, k2, l2, m2],
-                            [segment.cx2! - 2, segment.cy2! - 2, k3, l3, m3],
-                            [segment.x2 - 2,   segment.y2 - 2,   k4, l4, m4],
+                            [segment.x1,   segment.y1,   k1, l1, m1],
+                            [segment.cx1!, segment.cy1!, k2, l2, m2],
+                            [segment.cx2!, segment.cy2!, k3, l3, m3],
+                            [segment.x2,   segment.y2,   k4, l4, m4],
                         ]
                     );
                     // ---
@@ -1091,8 +1105,8 @@ export class VectorDataGenerator
                 {
                     const segment = vector[j];
 
-                    row.push([segment.x1 - 2, segment.y1 - 2, 0, 0, 0]);
-                    row.push([segment.x2 - 2, segment.y2 - 2, 0, 0, 0]);
+                    row.push([segment.x1, segment.y1, 0, 0, 0]);
+                    row.push([segment.x2, segment.y2, 0, 0, 0]);
                 }
 
                 rows.push(row);

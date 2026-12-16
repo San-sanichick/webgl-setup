@@ -9,7 +9,6 @@
 
     import App2D from './gfx/app';
 
-
     const canvas = useTemplateRef<HTMLCanvasElement>("canvas");
     const scale = ref(0);
 
@@ -25,12 +24,12 @@
 
         const app = new App2D(canvas.value, width, height);
         await app.run();
-        scale.value = app.scale;
+        // scale.value = app.scale;
 
-        watch(scale, (val) =>
-        {
-            app.scale = val + 1;
-        })
+        // watch(scale, (val) =>
+        // {
+        //     app.scale = val + 1;
+        // })
     });
 
 </script>
@@ -42,13 +41,13 @@
         <div class="grid grid-rows-3 gap-y-2">
             <div class="grid grid-auto-rows">
                 <span>WASD: move camera</span>
-                <!-- <span>Escape: stop requestAnimationFrame</span> -->
-                <!-- <span>P: start requestAnimationFrame</span> -->
-                <!-- <div class="grid pt-2 grid-rows-2"> -->
-                <!--     if stopped: -->
-                <!--     <span class="pl-4">F: step 1 frame forward</span> -->
-                <!--     <span class="pl-4">B: step 1 frame backward</span> -->
-                <!-- </div> -->
+                <span>Escape: stop requestAnimationFrame</span>
+                <span>P: start requestAnimationFrame</span>
+                <div class="grid pt-2 grid-rows-2">
+                    if stopped:
+                    <span class="pl-4">F: step 1 frame forward</span>
+                    <span class="pl-4">B: step 1 frame backward</span>
+                </div>
             </div>
             <div id="frameCounter">0</div>
 

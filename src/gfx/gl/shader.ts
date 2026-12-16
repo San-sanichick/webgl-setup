@@ -114,4 +114,15 @@ export default class Shader implements IDisposable
         const loc = gl.getUniformLocation(this._programId!, name);
         gl.uniformMatrix4fv(loc, false, value.toArray());
     }
+
+
+    public bindAttrib(name: string, location: number): void
+    {
+        GL.get().bindAttribLocation(this._programId!, location, name);
+    }
+
+    public relink(): void
+    {
+        GL.get().linkProgram(this._programId!);
+    }
 }

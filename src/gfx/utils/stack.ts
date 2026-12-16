@@ -57,7 +57,7 @@ export class ReservableStack<T> implements IBaseStack<T>
 
     public clear(): void
     {
-        this.topIndex = 0;
+        this.topIndex = -1;
     }
 
     public  peek(): T | null
